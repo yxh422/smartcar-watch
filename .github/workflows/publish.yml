@@ -24,10 +24,10 @@ jobs:
           ref: main
           ssh-key: ${{ secrets.SMARTCAR_WORKER_KEY }}
           path: worker
+      - name: Set up browser library for the runner's preinstalled Chrome
+        run: python3 -m pip install --disable-pip-version-check --quiet playwright==1.58.0
       - name: Collect public information and build allowlisted views
         working-directory: worker
-        env:
-          FIRST_COMMENTS: ${{ secrets.FIRST_COMMENTS }}
         run: |
           set -eu
           python3 -B -m cloud.run --out ../site
