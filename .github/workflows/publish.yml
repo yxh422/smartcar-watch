@@ -1,10 +1,20 @@
 name: Publish competition dashboard
+run-name: '${{ inputs.batch || github.event_name }}'
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [cloud, mirror]
+        default: cloud
+      batch:
+        type: string
+        required: false
   schedule:
     # UTC, Asia/Shanghai is UTC+8. Hourly checks and the two release slots.
-    - cron: '50 * * * *'
+    - cron: '50 0-23 * * *'
     - cron: '0 1,10 * * *'
+    - cron: '17 1,10 * * *'
 permissions: {}
 concurrency:
   group: smartcar-production
@@ -14,6 +24,8 @@ jobs:
     if: github.repository == 'yxh422/smartcar-watch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      ready: ${{ steps.collect.outputs.ready }}
     permissions:
       contents: read
     steps:
@@ -25,16 +37,30 @@ jobs:
           ssh-key: ${{ secrets.SMARTCAR_WORKER_KEY }}
           path: worker
       - name: Set up browser library for the runner's preinstalled Chrome
+        if: inputs.mode != 'mirror'
         run: python3 -m pip install --disable-pip-version-check --quiet playwright==1.58.0
       - name: Collect public information and build allowlisted views
+        id: collect
         working-directory: worker
+        env:
+          MODE: ${{ inputs.mode || 'cloud' }}
+          CURRENT_0: ${{ inputs.mode == 'mirror' && secrets.CURRENT_0 || '' }}
+          CURRENT_1: ${{ inputs.mode == 'mirror' && secrets.CURRENT_1 || '' }}
+          CURRENT_2: ${{ inputs.mode == 'mirror' && secrets.CURRENT_2 || '' }}
+          CURRENT_3: ${{ inputs.mode == 'mirror' && secrets.CURRENT_3 || '' }}
         run: |
           set -eu
-          python3 -B -m cloud.run --out ../site
+          python3 -B -m cloud.run --out ../site --mode "$MODE"
+          if [ ! -d ../site ]; then
+            echo "::warning::Incomplete source data. Keeping the last complete publication."
+            exit 0
+          fi
           node --check ../site/static/app.js
           test -s ../site/views/state.json
           test -s ../site/index.html
+          echo 'ready=yes' >> "$GITHUB_OUTPUT"
       - name: Save sanitized progress to private worker
+        if: inputs.mode != 'mirror'
         working-directory: worker
         run: |
           set -eu
@@ -44,12 +70,14 @@ jobs:
             git push -q origin HEAD:main
           fi
       - name: Package only the public website
-        uses: actions/upload-pages-artifact@v4
+        if: steps.collect.outputs.ready == 'yes'
+        uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: site
           retention-days: 1
   deploy:
     needs: build
+    if: needs.build.outputs.ready == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -61,4 +89,4 @@ jobs:
     steps:
       - name: Publish
         id: publish
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5.0.1
