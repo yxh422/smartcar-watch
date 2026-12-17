@@ -1,0 +1,64 @@
+name: Publish competition dashboard
+on:
+  workflow_dispatch:
+  schedule:
+    # UTC, Asia/Shanghai is UTC+8. Hourly checks and the two release slots.
+    - cron: '50 * * * *'
+    - cron: '0 1,10 * * *'
+permissions: {}
+concurrency:
+  group: smartcar-production
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'yxh422/smartcar-watch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out dedicated private worker
+        uses: actions/checkout@v5
+        with:
+          repository: yxh422/smartcar-watch-worker
+          ref: main
+          ssh-key: ${{ secrets.SMARTCAR_WORKER_KEY }}
+          path: worker
+      - name: Collect public information and build allowlisted views
+        working-directory: worker
+        env:
+          FIRST_COMMENTS: ${{ secrets.FIRST_COMMENTS }}
+        run: |
+          set -eu
+          python3 -B -m cloud.run --out ../site
+          node --check ../site/static/app.js
+          test -s ../site/views/state.json
+          test -s ../site/index.html
+      - name: Save sanitized progress to private worker
+        working-directory: worker
+        run: |
+          set -eu
+          git add -- state/*.jsonl data/media/images/
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q -m "Record competition check"
+            git push -q origin HEAD:main
+          fi
+      - name: Package only the public website
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+          retention-days: 1
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Publish
+        id: publish
+        uses: actions/deploy-pages@v4
